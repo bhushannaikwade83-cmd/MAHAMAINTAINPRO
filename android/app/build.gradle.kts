@@ -29,21 +29,28 @@ android {
         multiDexEnabled = true
     }
 
+    // Release signing is used only when key.properties exists; otherwise the
+    // release build falls back to the debug key so debug builds never need it.
+    val releaseKeyProps = rootProject.file("key.properties")
     signingConfigs {
-        create("release") {
-            val props = Properties()
-            props.load(rootProject.file("key.properties").inputStream())
-            keyAlias = props["keyAlias"] as String
-            keyPassword = props["keyPassword"] as String
-            storeFile = file(props["storeFile"] as String)
-            storePassword = props["storePassword"] as String
+        if (releaseKeyProps.exists()) {
+            create("release") {
+                val props = Properties()
+                props.load(releaseKeyProps.inputStream())
+                keyAlias = props["keyAlias"] as String
+                keyPassword = props["keyPassword"] as String
+                storeFile = file(props["storeFile"] as String)
+                storePassword = props["storePassword"] as String
+            }
         }
     }
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("release")
+            signingConfig = if (releaseKeyProps.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
 
             // Shrinks/obfuscates code (R8) and strips unused resources -
             // release APK/AAB was previously built without either.

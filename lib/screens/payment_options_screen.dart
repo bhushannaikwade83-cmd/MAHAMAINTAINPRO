@@ -295,17 +295,9 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
             const SizedBox(height: 10),
             _paymentOption(
               icon: '🏦',
-              title: 'BHIM',
+              title: 'BHIM UPI',
               subtitle: 'Government UPI app',
               value: 'bhim',
-            ),
-            const SizedBox(height: 10),
-            _paymentOption(
-              icon: '💰',
-              title: 'Wallets',
-              subtitle: 'Amazon Pay, Paytm, etc',
-              value: 'wallet',
-              disabled: true,
             ),
             const SizedBox(height: 24),
 
@@ -325,14 +317,6 @@ class _PaymentOptionsScreenState extends State<PaymentOptionsScreen> {
               title: 'Pay on Delivery',
               subtitle: 'Pay with cash at your doorstep',
               value: 'cod',
-            ),
-            const SizedBox(height: 10),
-            _paymentOption(
-              icon: '🏦',
-              title: 'Net Banking',
-              subtitle: 'All major banks supported',
-              value: 'netbank',
-              disabled: true,
             ),
             const SizedBox(height: 40),
           ],

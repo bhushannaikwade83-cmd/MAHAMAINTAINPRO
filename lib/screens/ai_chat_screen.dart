@@ -48,8 +48,8 @@ class _AiChatScreenState extends State<AiChatScreen> {
       'mr': '📝 समस्या किंवा Feedback\n\nखेद आहे समस्या आहे!\n\nकृपया सांगा:\n• समस्या काय?\n• कधी झाले?\n• कोणती service?\n\n24 तासांत निवारण.',
     },
     'payment': {
-      'en': '💳 Payment & Offers\n\nPayment Methods:\n✓ UPI (Google Pay, PhonePe)\n✓ Credit/Debit Card\n✓ Wallets\n\n🎁 Current Offers:\n• 20% off first booking\n• Free cancellation (2hrs)\n• Loyalty rewards',
-      'mr': '💳 Payment & Offers\n\nPayment Methods:\n✓ UPI (Google Pay, PhonePe)\n✓ Card\n✓ Wallets\n\n🎁 Offers:\n• 20% सूट पहिल्या booking\n• Free cancellation\n• Loyalty rewards',
+      'en': '💳 Payment & Offers\n\nPayment Methods:\n✓ UPI (Google Pay, PhonePe)\n✓ Credit/Debit Card\n\n🎁 Current Offers:\n• 20% off first booking\n• Free cancellation (2hrs)\n• Loyalty rewards',
+      'mr': '💳 Payment & Offers\n\nPayment Methods:\n✓ UPI (Google Pay, PhonePe)\n✓ Card\n\n🎁 Offers:\n• 20% सूट पहिल्या booking\n• Free cancellation\n• Loyalty rewards',
     },
     'profile': {
       'en': '👤 Manage Your Profile\n\nYou can update:\n• Home address\n• Phone number\n• Payment methods\n• Emergency contact\n• Service preferences\n\nWhat to change?',

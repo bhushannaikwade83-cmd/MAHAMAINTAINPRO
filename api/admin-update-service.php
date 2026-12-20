@@ -2,12 +2,15 @@
 header('Content-Type: application/json');
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: POST, OPTIONS');
-header('Access-Control-Allow-Headers: Content-Type');
+header('Access-Control-Allow-Headers: Content-Type, Authorization');
 
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     http_response_code(200);
     exit();
 }
+
+require_once __DIR__ . '/jwt-auth.php';
+requireAdminRole(); // admin login required (token from admin-login.php)
 
 try {
     $pdo = new PDO(
@@ -38,6 +41,15 @@ try {
     if (isset($data['price'])) {
         $updates[] = 'price = ?';
         $params[] = $data['price'];
+    }
+    if (array_key_exists('mrp', $data)) {
+        // Original price shown crossed out in the app. Empty or 0 removes it.
+        $mrp = ($data['mrp'] === '' || $data['mrp'] === null) ? null : (int) $data['mrp'];
+        if ($mrp !== null && $mrp <= 0) {
+            $mrp = null;
+        }
+        $updates[] = 'mrp = ?';
+        $params[] = $mrp;
     }
     if (isset($data['duration'])) {
         $updates[] = 'duration = ?';

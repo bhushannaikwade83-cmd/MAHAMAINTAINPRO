@@ -4,11 +4,22 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
 import 'firebase_options.dart';
+import 'sos_alert_service.dart';
 
+@pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   await Firebase.initializeApp();
   print("Handling a background message: ${message.messageId}");
+
+  // SOS alerts are data-only messages, so the app has to ring the alarm itself.
+  if (message.data['type'] == SosAlertService.alertType) {
+    await SosAlertService.showAlarm(_alertData(message.data));
+  }
 }
+
+/// FCM data values arrive as dynamic; the SOS code expects strings.
+Map<String, String> _alertData(Map<String, dynamic> data) =>
+    data.map((key, value) => MapEntry(key, '$value'));
 
 class FirebaseService {
   static final FirebaseService _instance = FirebaseService._internal();
@@ -29,6 +40,8 @@ class FirebaseService {
 
     FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
 
+    await SosAlertService.initialize();
+
     // Get and save initial FCM token
     final initialToken = await _firebaseMessaging.getToken();
     if (initialToken != null) {
@@ -44,6 +57,13 @@ class FirebaseService {
     FirebaseMessaging.onMessage.listen((RemoteMessage message) {
       print('Got a message whilst in the foreground!');
       print('Message data: ${message.data}');
+
+      if (message.data['type'] == SosAlertService.alertType) {
+        // Ring and show the alert right away, even though the app is open.
+        SosAlertService.showAlarm(_alertData(message.data));
+        SosAlertService.openAlert(_alertData(message.data));
+        return;
+      }
 
       if (message.notification != null) {
         print('Message also contained a notification: ${message.notification}');
@@ -66,6 +86,9 @@ class FirebaseService {
     );
 
     print('User granted permission: ${settings.authorizationStatus}');
+
+    // The app may have been opened by tapping an SOS alarm while it was closed.
+    SosAlertService.openFromLaunchIfNeeded();
   }
 
   Future<String?> getToken() async {

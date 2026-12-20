@@ -394,14 +394,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         const SnackBar(content: Text('No refunds yet')),
                       ),
                     ),
-                    _buildQuickActionButton(
-                      context,
-                      Icons.wallet_rounded,
-                      'Wallet\nBalance',
-                      () => ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Balance: ₹0')),
-                      ),
-                    ),
                   ],
                 ),
               ),

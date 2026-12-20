@@ -3,10 +3,35 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../config/app_theme.dart';
-import '../data/booking_store.dart';
-import 'live_tracking_screen.dart';
 import 'search_list_screen.dart';
+
+const String _apiBase = 'https://digitrixmedia.com/mahamaintainpro/api';
+
+/// Label and colour for each server-side order_status.
+class _OrderStatusInfo {
+  final String label;
+  final Color color;
+  const _OrderStatusInfo(this.label, this.color);
+}
+
+_OrderStatusInfo _statusInfo(String? status) {
+  switch (status) {
+    case 'accepted':
+      return const _OrderStatusInfo('Vendor Assigned', Colors.orange);
+    case 'technician_on_the_way':
+      return const _OrderStatusInfo('On the Way', Colors.purple);
+    case 'service_started':
+      return const _OrderStatusInfo('In Progress', Colors.teal);
+    case 'service_completed':
+      return const _OrderStatusInfo('Completed', Colors.green);
+    case 'cancelled':
+      return const _OrderStatusInfo('Cancelled', Colors.red);
+    default:
+      return const _OrderStatusInfo('Finding Vendor', Colors.blue);
+  }
+}
 
 class BookingsScreen extends StatefulWidget {
   const BookingsScreen({Key? key}) : super(key: key);
@@ -17,6 +42,8 @@ class BookingsScreen extends StatefulWidget {
 
 class _BookingsScreenState extends State<BookingsScreen> {
   List<Map<String, dynamic>> _bookings = [];
+  bool _loading = true;
+  String? _error;
   Timer? _refreshTimer;
   // Only set when the logged-in user is a society member; the header is hidden otherwise.
   String? _societyName;
@@ -27,18 +54,55 @@ class _BookingsScreenState extends State<BookingsScreen> {
     super.initState();
     _load();
     _loadSociety();
-    // Refresh periodically so the live status (Confirmed -> Provider
-    // Assigned -> On the Way -> Arrived) actually visibly ticks forward
-    // while this screen is open.
-    _refreshTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (mounted) setState(() {});
+    // Re-fetch so a vendor accepting, starting or completing the order shows
+    // up while this screen is open.
+    _refreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted) _load();
     });
   }
 
+  // Real orders from the server (get-my-orders.php). Needs the login token;
+  // the server picks the phone number from the session.
   Future<void> _load() async {
-    final bookings = await loadBookings();
-    if (!mounted) return;
-    setState(() => _bookings = bookings);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final token = prefs.getString('authToken');
+      if (token == null) {
+        if (!mounted) return;
+        setState(() {
+          _loading = false;
+          _error = 'Log in again to see your bookings';
+        });
+        return;
+      }
+
+      final response = await http
+          .get(Uri.parse('$_apiBase/get-my-orders.php'), headers: {'Authorization': 'Bearer $token'})
+          .timeout(const Duration(seconds: 15));
+      if (!mounted) return;
+
+      final data = jsonDecode(response.body);
+      if (response.statusCode != 200 || data['success'] != true) {
+        setState(() {
+          _loading = false;
+          _error = response.statusCode == 401 ? 'Log in again to see your bookings' : 'Could not load your bookings';
+        });
+        return;
+      }
+
+      setState(() {
+        _bookings = List<Map<String, dynamic>>.from(data['orders'] ?? []);
+        _loading = false;
+        _error = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      // Keep showing the last list if a periodic refresh fails
+      setState(() {
+        _loading = false;
+        if (_bookings.isEmpty) _error = 'Could not load your bookings';
+      });
+    }
   }
 
   // Looks up the logged-in user's society so the header shows the real one.
@@ -252,7 +316,23 @@ class _BookingsScreenState extends State<BookingsScreen> {
             // Bookings List
             Padding(
               padding: const EdgeInsets.all(16),
-              child: _bookings.isEmpty
+              child: _loading
+                  ? const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 40),
+                      child: Center(child: CircularProgressIndicator()),
+                    )
+                  : _bookings.isEmpty && _error != null
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 40),
+                      child: Column(
+                        children: [
+                          Text(_error!, style: TextStyle(color: Colors.grey.shade600, fontSize: 15)),
+                          const SizedBox(height: 12),
+                          TextButton(onPressed: _load, child: const Text('Retry')),
+                        ],
+                      ),
+                    )
+                  : _bookings.isEmpty
                   ? Padding(
                       padding: const EdgeInsets.symmetric(vertical: 40),
                       child: Column(
@@ -284,95 +364,44 @@ class _BookingsScreenState extends State<BookingsScreen> {
   }
 
   Widget _buildBookingCard(Map<String, dynamic> booking) {
-    final bookedAt = DateTime.tryParse(booking['timestamp'] ?? '') ?? DateTime.now();
-    final statusInfo = getBookingStatus(bookedAt);
-    final services = (booking['services'] as List<dynamic>? ?? [])
-        .map((s) => (s as Map)['name'] as String? ?? '')
-        .where((n) => n.isNotEmpty)
-        .join(', ');
-    final address = booking['address'] as Map<String, dynamic>? ?? {};
-    final addressLine = [address['flat'], address['building']].where((e) => e != null && e.toString().isNotEmpty).join(', ');
+    final statusInfo = _statusInfo(booking['order_status'] as String?);
+    final services = (booking['services'] as String?) ?? '';
+    final vendorName = booking['vendor_name'] as String?;
+    final vendorPhone = booking['vendor_phone'] as String?;
+    final otp = booking['completion_otp'] as String?;
+    final address = (booking['address'] as String?) ?? '';
+    final total = (booking['total_amount'] as num?) ?? 0;
 
-    return GestureDetector(
-      onTap: () => Navigator.push(
-        context,
-        MaterialPageRoute(builder: (context) => LiveTrackingScreen(booking: booking)),
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.grey.shade200),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.05),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
       ),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: Colors.grey.shade200),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(0.05),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Stack(
-          children: [
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            booking['categoryName'] ?? 'Service',
-                            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.black),
-                          ),
-                          const SizedBox(height: 4),
-                          if (services.isNotEmpty)
-                            Text(services, style: TextStyle(fontSize: 12, color: Colors.grey.shade600), maxLines: 1, overflow: TextOverflow.ellipsis),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Provider: ${booking['providerEmoji'] ?? ''} ${booking['providerName'] ?? 'Assigning...'}',
-                            style: TextStyle(fontSize: 13, color: Colors.grey.shade700),
-                          ),
-                          if (addressLine.isNotEmpty) ...[
-                            const SizedBox(height: 4),
-                            Text('📍 $addressLine', style: TextStyle(fontSize: 12, color: Colors.grey.shade600), maxLines: 1, overflow: TextOverflow.ellipsis),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  services.isNotEmpty ? services : 'Service',
+                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.black),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                const SizedBox(height: 14),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(
-                      '₹${booking['totalPrice'] ?? 0}',
-                      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: AppTheme.saffron,
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: const Text(
-                        'Track / Details',
-                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: Colors.white),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            // Status Badge
-            Positioned(
-              top: 0,
-              right: 0,
-              child: Container(
+              ),
+              const SizedBox(width: 8),
+              Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
                   color: statusInfo.color,
@@ -383,9 +412,66 @@ class _BookingsScreenState extends State<BookingsScreen> {
                   style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Colors.white),
                 ),
               ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text('Order ${booking['order_id'] ?? ''}', style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+          const SizedBox(height: 8),
+          Text(
+            'Provider: ${vendorName ?? 'Finding a vendor...'}',
+            style: TextStyle(fontSize: 13, color: Colors.grey.shade700),
+          ),
+          if (address.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text('📍 $address', style: TextStyle(fontSize: 12, color: Colors.grey.shade600), maxLines: 1, overflow: TextOverflow.ellipsis),
+          ],
+          // Completion OTP: shown once a vendor accepts. The resident gives it
+          // to the vendor only after the work is done.
+          if (otp != null && otp.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppTheme.saffron.withOpacity(0.08),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: AppTheme.saffron.withOpacity(0.4)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Completion OTP', style: TextStyle(fontSize: 12, color: Colors.grey.shade700, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 4),
+                  Text(
+                    otp,
+                    style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold, letterSpacing: 6, color: Colors.black),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Share this with the vendor only after the work is complete.',
+                    style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                  ),
+                ],
+              ),
             ),
           ],
-        ),
+          const SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                '₹${total % 1 == 0 ? total.toInt() : total}',
+                style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Colors.black),
+              ),
+              if (vendorPhone != null && vendorPhone.isNotEmpty && booking['order_status'] != 'service_completed')
+                TextButton.icon(
+                  onPressed: () => launchUrl(Uri.parse('tel:$vendorPhone')),
+                  icon: Icon(Icons.call, size: 18, color: AppTheme.saffron),
+                  label: Text('Call vendor', style: TextStyle(color: AppTheme.saffron, fontWeight: FontWeight.bold)),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }

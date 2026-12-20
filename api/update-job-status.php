@@ -9,10 +9,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit();
 }
 
-$servername = "localhost";
-$db_username = "digitrix_maha_user";
-$db_password = "maha_user@70";
-$database = "digitrix_maha_maintain_pro";
+require_once __DIR__ . '/config.php'; // $servername, $db_username, $db_password, $database
+require_once __DIR__ . '/order-flow-helpers.php';
 
 $conn = new mysqli($servername, $db_username, $db_password, $database);
 
@@ -22,8 +20,13 @@ if ($conn->connect_error) {
     exit();
 }
 
+// Actions (multipart POST: vendor_id, booking_id, action):
+//   on_the_way -> accepted job, tells the resident the vendor is coming
+//   start      -> requires before_photo; vendor has arrived and starts work
+//   complete   -> requires after_photo and completion_otp (the OTP the resident sees in My Bookings)
+//   cancel     -> vendor drops an unfinished job; it goes back to other vendors
 try {
-    $vendor_id = $_POST['vendor_id'] ?? null;
+    $vendor_id = isset($_POST['vendor_id']) ? (string) $_POST['vendor_id'] : null;
     $booking_id = $_POST['booking_id'] ?? null;
     $action = $_POST['action'] ?? null;
 
@@ -31,206 +34,117 @@ try {
         throw new Exception('Missing required: vendor_id, booking_id, action');
     }
 
-    // Verify order belongs to this vendor
-    $checkQuery = "SELECT order_id FROM orders WHERE order_id = ? AND vendor_id = ?";
-    $checkStmt = $conn->prepare($checkQuery);
-    if (!$checkStmt) {
-        throw new Exception("Prepare failed: " . $conn->error);
-    }
-    $checkStmt->bind_param("ss", $booking_id, $vendor_id);
-    $checkStmt->execute();
-    $checkResult = $checkStmt->get_result();
-    if ($checkResult->num_rows === 0) {
+    $order = findOrder($conn, $booking_id);
+    if (!$order || $order['vendor_id'] !== $vendor_id) {
         throw new Exception("Order not found or not assigned to this vendor");
     }
-    $checkStmt->close();
+    $orderId = (int) $order['id'];
+    $status = $order['order_status'];
+    $vendorName = findVendorName($conn, $vendor_id) ?? 'Your vendor';
 
-    // Get order's numeric ID for logging
-    $getIdQuery = "SELECT id FROM orders WHERE order_id = ?";
-    $getIdStmt = $conn->prepare($getIdQuery);
-    if (!$getIdStmt) {
-        throw new Exception("Get ID prepare failed: " . $conn->error);
-    }
-    $getIdStmt->bind_param("s", $booking_id);
-    $getIdStmt->execute();
-    $idResult = $getIdStmt->get_result();
-    $idRow = $idResult->fetch_assoc();
-    $orderId = $idRow['id'] ?? null;
-    $getIdStmt->close();
-
-    if (!$orderId) {
-        throw new Exception("Order not found");
-    }
-
-    // Handle based on action
-    if ($action === 'start') {
-        // Save before photo if provided
-        if (isset($_FILES['before_photo'])) {
-            $photoDir = __DIR__ . '/photos/job_photos/';
-            if (!is_dir($photoDir)) {
-                mkdir($photoDir, 0755, true);
-            }
-            $photoName = $booking_id . '_before_' . time() . '.jpg';
-            $photoPath = $photoDir . $photoName;
-            if (move_uploaded_file($_FILES['before_photo']['tmp_name'], $photoPath)) {
-                $photoUrl = 'https://' . $_SERVER['HTTP_HOST'] . '/mahamaintainpro/api/photos/job_photos/' . $photoName;
-                $updateQuery = "UPDATE orders SET before_photo_url = ?, order_status = 'service_started' WHERE order_id = ?";
-                $updateStmt = $conn->prepare($updateQuery);
-                if (!$updateStmt) {
-                    throw new Exception("Update failed: " . $conn->error);
-                }
-                $updateStmt->bind_param("ss", $photoUrl, $booking_id);
-                $updateStmt->execute();
-                $updateStmt->close();
-
-                // Log to order_status table
-                $logStatus = 'service_started';
-                $logQuery = "INSERT INTO order_status (order_id, status, changed_at) VALUES (?, ?, NOW())";
-                $logStmt = $conn->prepare($logQuery);
-                if ($logStmt) {
-                    $logStmt->bind_param("is", $orderId, $logStatus);
-                    $logStmt->execute();
-                    $logStmt->close();
-                }
-            }
+    if ($action === 'on_the_way') {
+        if ($status !== 'accepted') {
+            throw new Exception('Only an accepted job can be marked on the way');
         }
+        $stmt = $conn->prepare("UPDATE orders SET order_status = 'technician_on_the_way', current_status = 'technician_on_the_way' WHERE order_id = ?");
+        $stmt->bind_param('s', $booking_id);
+        $stmt->execute();
+        $stmt->close();
+
+        logOrderStatus($conn, $orderId, 'technician_on_the_way', 'vendor');
+        notifyResident($conn, $order, 'Vendor on the way', "$vendorName is on the way to you.", 'order_on_the_way');
+        $message = 'Customer notified';
+
+    } elseif ($action === 'start') {
+        if (!in_array($status, ['accepted', 'technician_on_the_way'], true)) {
+            throw new Exception('This job cannot be started from its current status');
+        }
+        $beforeUrl = saveUploadedPhoto('before_photo', 'job_photos', $booking_id, 'before');
+        if ($beforeUrl === null) {
+            throw new Exception('Take a before photo to start the job');
+        }
+        $stmt = $conn->prepare("UPDATE orders SET before_photo_url = ?, order_status = 'service_started', current_status = 'service_started', vendor_status = 'in_progress' WHERE order_id = ?");
+        $stmt->bind_param('ss', $beforeUrl, $booking_id);
+        $stmt->execute();
+        $stmt->close();
+
+        logOrderStatus($conn, $orderId, 'service_started', 'vendor');
+        notifyResident($conn, $order, 'Work started', "$vendorName has arrived and started the work.", 'order_started');
         $message = 'Job started';
 
     } elseif ($action === 'complete') {
-        // Verify OTP before allowing completion
-        $completion_otp = $_POST['completion_otp'] ?? null;
+        if ($status !== 'service_started') {
+            throw new Exception('Start the job with a before photo first');
+        }
 
-        if (!$completion_otp) {
+        // The resident's OTP proves they are satisfied; check it before saving anything
+        $completion_otp = trim($_POST['completion_otp'] ?? '');
+        if ($completion_otp === '') {
             throw new Exception('OTP is required to complete the job');
         }
-
-        // Check OTP in database (from orders table)
-        $otpCheckQuery = "SELECT completion_otp FROM orders WHERE order_id = ?";
-        $otpCheckStmt = $conn->prepare($otpCheckQuery);
-        if (!$otpCheckStmt) {
-            throw new Exception("OTP verification failed: " . $conn->error);
-        }
-        $otpCheckStmt->bind_param("s", $booking_id);
-        $otpCheckStmt->execute();
-        $otpResult = $otpCheckStmt->get_result();
-
-        if ($otpResult->num_rows === 0) {
-            throw new Exception('Order not found');
+        $storedOtp = (string) ($order['completion_otp'] ?? '');
+        if ($storedOtp === '' || !hash_equals($storedOtp, $completion_otp)) {
+            throw new Exception('Invalid OTP. Ask the customer for the OTP shown in their My Bookings.');
         }
 
-        $otpRow = $otpResult->fetch_assoc();
-        $storedOtp = $otpRow['completion_otp'] ?? '';
-
-        // Verify OTP matches
-        if ($storedOtp !== $completion_otp) {
-            throw new Exception('Invalid OTP. Cannot complete the job.');
+        $afterUrl = saveUploadedPhoto('after_photo', 'job_photos', $booking_id, 'after');
+        if ($afterUrl === null) {
+            throw new Exception('Take an after photo to complete the job');
         }
-        $otpCheckStmt->close();
+        $signatureUrl = saveUploadedPhoto('customer_signature', 'signatures', $booking_id, 'signature');
+        $paymentUrl = saveUploadedPhoto('payment_screenshot', 'payments', $booking_id, 'payment');
 
-        // Handle job completion with photos and payment
-        $photos = [];
+        $updateFields = [
+            "order_status = 'service_completed'",
+            "current_status = 'service_completed'",
+            "vendor_status = 'completed'",
+            'after_photo_url = ?',
+        ];
+        $params = [$afterUrl];
 
-        // Save after photo
-        if (isset($_FILES['after_photo'])) {
-            $photoDir = __DIR__ . '/photos/job_photos/';
-            if (!is_dir($photoDir)) {
-                mkdir($photoDir, 0755, true);
-            }
-            $photoName = $booking_id . '_after_' . time() . '.jpg';
-            $photoPath = $photoDir . $photoName;
-            if (move_uploaded_file($_FILES['after_photo']['tmp_name'], $photoPath)) {
-                $photos['after'] = 'https://' . $_SERVER['HTTP_HOST'] . '/mahamaintainpro/api/photos/job_photos/' . $photoName;
-            }
-        }
-
-        // Save payment screenshot
-        if (isset($_FILES['payment_screenshot'])) {
-            $photoDir = __DIR__ . '/photos/payments/';
-            if (!is_dir($photoDir)) {
-                mkdir($photoDir, 0755, true);
-            }
-            $photoName = $booking_id . '_payment_' . time() . '.jpg';
-            $photoPath = $photoDir . $photoName;
-            if (move_uploaded_file($_FILES['payment_screenshot']['tmp_name'], $photoPath)) {
-                $photos['payment'] = 'https://' . $_SERVER['HTTP_HOST'] . '/mahamaintainpro/api/photos/payments/' . $photoName;
-            }
-        }
-
-        // Save customer signature
-        if (isset($_FILES['customer_signature'])) {
-            $photoDir = __DIR__ . '/photos/signatures/';
-            if (!is_dir($photoDir)) {
-                mkdir($photoDir, 0755, true);
-            }
-            $photoName = $booking_id . '_signature_' . time() . '.jpg';
-            $photoPath = $photoDir . $photoName;
-            if (move_uploaded_file($_FILES['customer_signature']['tmp_name'], $photoPath)) {
-                $photos['signature'] = 'https://' . $_SERVER['HTTP_HOST'] . '/mahamaintainpro/api/photos/signatures/' . $photoName;
-            }
-        }
-
-        // Update order with completion data
-        $updateFields = ['order_status = ?'];
-        $params = ['service_completed'];
-
-        if (!empty($photos['after'])) {
-            $updateFields[] = 'after_photo_url = ?';
-            $params[] = $photos['after'];
-        }
-        if (!empty($photos['payment'])) {
-            $updateFields[] = 'payment_screenshot_url = ?';
-            $params[] = $photos['payment'];
-        }
-        if (!empty($photos['signature'])) {
+        if ($signatureUrl !== null) {
             $updateFields[] = 'customer_signature_url = ?';
-            $params[] = $photos['signature'];
+            $params[] = $signatureUrl;
         }
-
-        if (isset($_POST['completion_otp'])) {
-            $updateFields[] = 'completion_otp = ?';
-            $params[] = $_POST['completion_otp'];
+        if ($paymentUrl !== null) {
+            $updateFields[] = 'payment_screenshot_url = ?';
+            $params[] = $paymentUrl;
         }
-        if (isset($_POST['work_description'])) {
-            $updateFields[] = 'work_description = ?';
-            $params[] = $_POST['work_description'];
-        }
-        if (isset($_POST['parts_used'])) {
-            $updateFields[] = 'parts_used = ?';
-            $params[] = $_POST['parts_used'];
+        foreach (['work_description', 'parts_used', 'technician_remarks'] as $field) {
+            if (isset($_POST[$field])) {
+                $updateFields[] = "$field = ?";
+                $params[] = $_POST[$field];
+            }
         }
         if (isset($_POST['additional_charges'])) {
             $updateFields[] = 'additional_charges = ?';
-            $params[] = floatval($_POST['additional_charges']);
-        }
-        if (isset($_POST['technician_remarks'])) {
-            $updateFields[] = 'technician_remarks = ?';
-            $params[] = $_POST['technician_remarks'];
+            $params[] = (string) floatval($_POST['additional_charges']);
         }
 
         $params[] = $booking_id;
         $updateQuery = "UPDATE orders SET " . implode(", ", $updateFields) . ", updated_at = NOW() WHERE order_id = ?";
         $updateStmt = $conn->prepare($updateQuery);
-        if (!$updateStmt) {
-            throw new Exception("Prepare failed: " . $conn->error);
-        }
-
-        // Build type string dynamically based on params count
-        $types = str_repeat('s', count($params));
-        $updateStmt->bind_param($types, ...$params);
+        $updateStmt->bind_param(str_repeat('s', count($params)), ...$params);
         $updateStmt->execute();
         $updateStmt->close();
 
-        // Log to order_status table
-        $logStatus = 'service_completed';
-        $logQuery = "INSERT INTO order_status (order_id, status, changed_at) VALUES (?, ?, NOW())";
-        $logStmt = $conn->prepare($logQuery);
-        if ($logStmt) {
-            $logStmt->bind_param("is", $orderId, $logStatus);
-            $logStmt->execute();
-            $logStmt->close();
-        }
-
+        logOrderStatus($conn, $orderId, 'service_completed', 'vendor', $_POST['technician_remarks'] ?? null);
+        notifyResident($conn, $order, 'Service completed', "$vendorName has completed your service.", 'order_completed');
         $message = 'Job completed';
+
+    } elseif ($action === 'cancel') {
+        if ($status === 'service_completed') {
+            throw new Exception('A completed job cannot be cancelled');
+        }
+        // Back to the pool so another vendor can accept it; the old OTP is void
+        $stmt = $conn->prepare("UPDATE orders SET vendor_id = NULL, vendor_status = 'pending', order_status = 'pending', current_status = 'requested', completion_otp = NULL, updated_at = NOW() WHERE order_id = ? AND vendor_id = ?");
+        $stmt->bind_param('ss', $booking_id, $vendor_id);
+        $stmt->execute();
+        $stmt->close();
+
+        logOrderStatus($conn, $orderId, 'requested', 'vendor', 'Cancelled by vendor ' . $vendor_id);
+        notifyResident($conn, $order, 'Finding another vendor', "$vendorName cancelled. We're finding another vendor for your order.", 'order_released');
+        $message = 'Job cancelled';
 
     } else {
         throw new Exception('Invalid action');

@@ -80,7 +80,8 @@ function verifyJWTToken() {
 function requireAdminRole() {
     $token = verifyJWTToken();
 
-    if (!isset($token['role']) || $token['role'] !== 'admin') {
+    // Both admin and super_admin accounts can use admin endpoints
+    if (!isset($token['role']) || !in_array($token['role'], ['admin', 'super_admin'], true)) {
         http_response_code(403);
         echo json_encode(['success' => false, 'message' => 'Admin access required']);
         exit();
@@ -89,13 +90,45 @@ function requireAdminRole() {
     return $token;
 }
 
+// Sessions store only the phone number, so the vendor's id is looked up from
+// it. Endpoints such as add-vendor-pincode.php read $token['vendor_id'].
+function findVendorIdForPhone($phone) {
+    global $pdo;
+    $digits = substr(preg_replace('/\D/', '', (string) $phone), -10);
+    if (strlen($digits) !== 10) {
+        return null;
+    }
+    $stmt = $pdo->prepare('SELECT id FROM vendors WHERE RIGHT(phone, 10) = ? LIMIT 1');
+    $stmt->execute([$digits]);
+    $id = $stmt->fetchColumn();
+    return $id === false ? null : (int) $id;
+}
+
 function requireVendorRole() {
+    $token = requireVendorRoleAllowUnregistered();
+
+    if (!isset($token['vendor_id'])) {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'message' => 'Vendor account not registered']);
+        exit();
+    }
+
+    return $token;
+}
+
+// For registration: a vendor who has verified their phone but has no vendors row yet.
+function requireVendorRoleAllowUnregistered() {
     $token = verifyJWTToken();
 
     if (!isset($token['role']) || $token['role'] !== 'vendor') {
         http_response_code(403);
         echo json_encode(['success' => false, 'message' => 'Vendor access required']);
         exit();
+    }
+
+    $vendorId = findVendorIdForPhone($token['phone_number']);
+    if ($vendorId !== null) {
+        $token['vendor_id'] = $vendorId;
     }
 
     return $token;

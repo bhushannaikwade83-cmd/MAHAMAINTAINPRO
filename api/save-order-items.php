@@ -60,9 +60,10 @@ try {
     $deleteStmt->execute();
     $deleteStmt->close();
 
-    // Insert each item
-    $query = "INSERT INTO order_items (order_id, service_id, service_name, category, price, quantity, subtotal)
-              VALUES (?, ?, ?, ?, ?, ?, ?)";
+    // Insert each item. category_id comes from the service itself, because
+    // get-matching-jobs.php matches vendors on it.
+    $query = "INSERT INTO order_items (order_id, service_id, service_name, category, category_id, price, quantity, subtotal)
+              VALUES (?, ?, ?, ?, (SELECT s.category_id FROM services s WHERE s.id = ?), ?, ?, ?)";
 
     $stmt = $conn->prepare($query);
     if (!$stmt) {
@@ -78,7 +79,7 @@ try {
         $quantity = intval($item['quantity'] ?? 1);
         $subtotal = $price * $quantity;
 
-        $stmt->bind_param("ssissdd", $orderId, $serviceId, $serviceName, $category, $price, $quantity, $subtotal);
+        $stmt->bind_param("sissidid", $orderId, $serviceId, $serviceName, $category, $serviceId, $price, $quantity, $subtotal);
 
         if (!$stmt->execute()) {
             throw new Exception("Execute failed for item: " . $stmt->error);

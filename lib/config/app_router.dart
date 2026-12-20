@@ -8,6 +8,7 @@ import '../screens/otp_verification_screen.dart';
 import '../screens/dashboard_screen.dart';
 import '../screens/mpin_login_screen.dart';
 import '../screens/mpin_setup_screen.dart';
+import '../screens/sos_alert_screen.dart';
 
 class AppRouter {
   static String? _currentPhoneForOtp;
@@ -149,11 +150,24 @@ class AppRouter {
           ),
         ),
         GoRoute(
+          path: '/sos-alert',
+          name: 'sos-alert',
+          builder: (context, state) => SosAlertScreen(
+            alert: Map<String, String>.from(state.extra as Map<String, String>),
+          ),
+        ),
+        GoRoute(
           path: '/dashboard',
           name: 'dashboard',
           builder: (context, state) => DashboardScreen(
             userRole: _userRole,
-            onLogout: () {
+            onLogout: () async {
+              // Clear the saved session first. Otherwise the /login redirect
+              // sees isLoggedIn == true and sends the user straight back here.
+              final prefs = await SharedPreferences.getInstance();
+              await prefs.clear();
+              await authRepository.logout();
+              if (!context.mounted) return;
               context.go('/login');
             },
           ),
@@ -164,6 +178,9 @@ class AppRouter {
     _router = router;
     return router;
   }
+
+  // The live router, so SOS push notifications can open the alert screen from outside the widget tree.
+  static GoRouter? get router => _router;
 
   // Method to set user role from admin panel
   static void setUserRole(String role) {

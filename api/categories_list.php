@@ -23,20 +23,25 @@ if ($conn->connect_error) {
 }
 
 try {
-    $query = "SELECT id, name, description, icon FROM service_categories ORDER BY name ASC";
+    $query = "SELECT id, name, description, icon, image_path FROM service_categories ORDER BY name ASC";
     $result = $conn->query($query);
 
     if (!$result) {
         throw new Exception("Query failed: " . $conn->error);
     }
 
+    // Same category images the resident app shows (see get-services.php)
+    $imageBaseUrl = 'https://' . $_SERVER['HTTP_HOST'] . '/mahamaintainpro/assets/services/';
+
     $categories = [];
     while ($row = $result->fetch_assoc()) {
+        $imagePath = trim($row['image_path'] ?? '');
         $categories[] = [
             'id' => (int)$row['id'],
             'name' => $row['name'],
             'description' => $row['description'] ?? '',
-            'icon' => $row['icon'] ?? ''
+            'icon' => $row['icon'] ?? '',
+            'image_url' => $imagePath === '' ? null : (preg_match('#^https?://#', $imagePath) ? $imagePath : $imageBaseUrl . $imagePath),
         ];
     }
 

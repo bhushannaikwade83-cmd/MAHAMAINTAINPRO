@@ -1,6 +1,6 @@
 <?php
 error_reporting(E_ALL);
-ini_set('display_errors', 1);
+ini_set('display_errors', 0); // warnings printed into the body break the app's JSON parsing
 ini_set('log_errors', 1);
 
 $logfile = '/tmp/get-matching-jobs.log';
@@ -18,10 +18,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit();
 }
 
-$servername = "localhost";
-$db_username = "digitrix_maha_user";
-$db_password = "maha_user@70";
-$database = "digitrix_maha_maintain_pro";
+require_once __DIR__ . '/config.php'; // $servername, $db_username, $db_password, $database
 
 $conn = new mysqli($servername, $db_username, $db_password, $database);
 
@@ -65,7 +62,7 @@ try {
     error_log("Vendor categories: " . json_encode($vendorCategories), 3, $logfile);
 
     // Get vendor's service pincodes
-    $pincodeQuery = "SELECT pincode FROM vendor_pincodes WHERE vendor_id = ?";
+    $pincodeQuery = "SELECT pincode FROM vendor_pincodes WHERE vendor_id = ? AND is_active = 1";
     $pincodeStmt = $conn->prepare($pincodeQuery);
     if (!$pincodeStmt) {
         throw new Exception("Pincode query prepare failed: " . $conn->error);
@@ -75,7 +72,7 @@ try {
     $pincodeResult = $pincodeStmt->get_result();
     $vendorPincodes = [];
     while ($row = $pincodeResult->fetch_assoc()) {
-        $vendorPincodes[] = $row['pincode'];
+        $vendorPincodes[] = trim($row['pincode']);
     }
     $pincodeStmt->close();
     error_log("Vendor pincodes: " . json_encode($vendorPincodes), 3, $logfile);
@@ -93,57 +90,47 @@ try {
     // Build placeholders for pincode IN clause
     $pincodePlaceholders = implode(',', array_fill(0, count($vendorPincodes), '?'));
 
-    // If vendor has categories, filter by them; otherwise show all orders for their pincodes
+    // Only orders no vendor has claimed yet. If the vendor has categories, the
+    // order must contain a service from one of them. Older order_items rows
+    // have no category_id, so fall back to the service's own category.
+    $categoryFilter = '';
     if (!empty($vendorCategories)) {
         $categoryPlaceholders = implode(',', array_fill(0, count($vendorCategories), '?'));
-        $jobQuery = "SELECT
-            o.id, o.order_id, o.phone_number, o.address_id, o.pincode, o.total_amount,
-            o.service_count, o.scheduled_at, o.created_at,
-            o.before_photo_url, o.after_photo_url, o.payment_screenshot_url, o.customer_signature_url,
-            GROUP_CONCAT(oi.service_name SEPARATOR ', ') as service_names,
-            GROUP_CONCAT(oi.category SEPARATOR ', ') as categories,
-            a.full_address
-        FROM orders o
-        LEFT JOIN order_items oi ON o.order_id = oi.order_id
-        LEFT JOIN addresses a ON o.address_id = a.id
-        WHERE o.order_status IN ('pending', 'requested')
-        AND o.pincode IN ($pincodePlaceholders)
-        AND oi.category IN ($categoryPlaceholders)
-        GROUP BY o.order_id
-        ORDER BY o.created_at DESC LIMIT 50";
-
-        $jobStmt = $conn->prepare($jobQuery);
-        if (!$jobStmt) {
-            throw new Exception("Job query prepare failed (with categories): " . $conn->error);
-        }
-        $types = str_repeat('s', count($vendorPincodes)) . str_repeat('i', count($vendorCategories));
-        $params = array_merge($vendorPincodes, $vendorCategories);
-        $jobStmt->bind_param($types, ...$params);
-    } else {
-        // No categories - show all orders for vendor's pincodes
-        $jobQuery = "SELECT
-            o.id, o.order_id, o.phone_number, o.address_id, o.pincode, o.total_amount,
-            o.service_count, o.scheduled_at, o.created_at,
-            o.before_photo_url, o.after_photo_url, o.payment_screenshot_url, o.customer_signature_url,
-            GROUP_CONCAT(oi.service_name SEPARATOR ', ') as service_names,
-            GROUP_CONCAT(oi.category SEPARATOR ', ') as categories,
-            a.full_address
-        FROM orders o
-        LEFT JOIN order_items oi ON o.order_id = oi.order_id
-        LEFT JOIN addresses a ON o.address_id = a.id
-        WHERE o.order_status IN ('pending', 'requested')
-        AND o.pincode IN ($pincodePlaceholders)
-        GROUP BY o.order_id
-        ORDER BY o.created_at DESC LIMIT 50";
-
-        $jobStmt = $conn->prepare($jobQuery);
-        if (!$jobStmt) {
-            throw new Exception("Job query prepare failed (no categories): " . $conn->error);
-        }
-        $types = str_repeat('s', count($vendorPincodes));
-        $params = $vendorPincodes;
-        $jobStmt->bind_param($types, ...$params);
+        $categoryFilter = "AND EXISTS (
+            SELECT 1 FROM order_items oi2
+            LEFT JOIN services s2 ON s2.id = oi2.service_id
+            WHERE oi2.order_id = o.order_id
+            AND COALESCE(oi2.category_id, s2.category_id) IN ($categoryPlaceholders)
+        )";
     }
+
+    $jobQuery = "SELECT
+        o.id, o.order_id, o.phone_number, o.address_id, o.pincode, o.total_amount,
+        o.service_count, o.scheduled_at, o.created_at,
+        GROUP_CONCAT(oi.service_name SEPARATOR ', ') as service_names,
+        a.full_address,
+        (SELECT COALESCE(NULLIF(i.full_name, ''), i.name) FROM individuals i
+            WHERE i.phone = RIGHT(o.phone_number, 10) LIMIT 1) as customer_name,
+        (SELECT so.name FROM society_customers_individual sci
+            JOIN societies so ON so.id = sci.society_id
+            WHERE RIGHT(sci.phone, 10) = RIGHT(o.phone_number, 10) LIMIT 1) as society_name
+    FROM orders o
+    LEFT JOIN order_items oi ON o.order_id = oi.order_id
+    LEFT JOIN addresses a ON o.address_id = a.id
+    WHERE o.order_status IN ('pending', 'requested')
+    AND o.vendor_id IS NULL
+    AND TRIM(o.pincode) IN ($pincodePlaceholders)
+    $categoryFilter
+    GROUP BY o.order_id
+    ORDER BY o.created_at DESC LIMIT 50";
+
+    $jobStmt = $conn->prepare($jobQuery);
+    if (!$jobStmt) {
+        throw new Exception("Job query prepare failed: " . $conn->error);
+    }
+    $types = str_repeat('s', count($vendorPincodes)) . str_repeat('i', count($vendorCategories));
+    $params = array_merge($vendorPincodes, $vendorCategories);
+    $jobStmt->bind_param($types, ...$params);
 
     $jobStmt->execute();
     $jobResult = $jobStmt->get_result();
@@ -161,7 +148,9 @@ try {
 
         $jobs[] = [
             'id' => (int)$row['id'],
-            'customer_name' => 'Customer Order',
+            // Shown to the vendor as "required by <name>, <society>"
+            'customer_name' => trim(($row['customer_name'] ?: 'Resident') . ($row['society_name'] ? ', ' . $row['society_name'] : '')),
+            'society_name' => $row['society_name'],
             'customer_phone' => $row['phone_number'],
             'service_name' => $row['service_names'],
             'service_category_id' => 1,

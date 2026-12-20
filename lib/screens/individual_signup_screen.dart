@@ -21,7 +21,7 @@ class Society {
     return Society(
       id: json['id'],
       name: json['name'],
-      address: json['address'],
+      address: json['address'] ?? '',
       city: json['city'],
     );
   }
@@ -79,7 +79,7 @@ class _IndividualSignUpScreenState extends ConsumerState<IndividualSignUpScreen>
   void _fetchSocieties() async {
     setState(() => _loadingCities = true);
     try {
-      final url = Uri.parse('https://digitrixmedia.com/mahamaintainpro/api/admin-get-societies.php');
+      final url = Uri.parse('https://digitrixmedia.com/mahamaintainpro/api/get-societies-list.php');
       final response = await http.get(url).timeout(const Duration(seconds: 15));
 
       if (response.statusCode == 200) {

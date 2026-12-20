@@ -165,7 +165,7 @@ class _SOSContactsScreenState extends State<SOSContactsScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    '🚨 When you press the SOS button, these contacts will be alerted.',
+                    '🚨 When you press the SOS button, contacts who use the MahaMaintain app get a ringing full-screen alert with your location.\n⚠️ Contacts without the app will NOT be notified.',
                     style: TextStyle(
                       fontSize: 12,
                       color: Colors.grey.shade700,

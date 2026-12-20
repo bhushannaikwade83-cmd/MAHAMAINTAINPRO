@@ -1,0 +1,15 @@
+# Job photos (before/after) are loaded by the vendor and resident apps in a browser.
+# Browsers only show images from another address when the server allows it.
+# assets/ already sends this header; this gives api/photos/ the same permission.
+<IfModule mod_headers.c>
+    Header set Access-Control-Allow-Origin "*"
+    Header set Access-Control-Allow-Methods "GET, HEAD, OPTIONS"
+</IfModule>
+
+# Only image files can be served from this folder; nothing here runs as PHP.
+<IfModule mod_php.c>
+    php_flag engine off
+</IfModule>
+<FilesMatch "\.(php|phtml|phar|pl|py|cgi)$">
+    Require all denied
+</FilesMatch>

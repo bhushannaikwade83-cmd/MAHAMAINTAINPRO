@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:http/http.dart' as http;
 import '../config/app_theme.dart';
@@ -7,9 +8,9 @@ import '../services/firebase_service.dart';
 import 'sos_contacts_screen.dart';
 
 /// The screen a user lands on once SOS contacts are already saved.
-/// Shows one huge emergency button; tapping it "notifies" the saved
-/// contacts (logged locally - no external account/SMS system is wired
-/// up yet) and switches to a reassuring "help is on the way" state.
+/// Shows one huge emergency button; tapping it sends the alert to the saved
+/// contacts who use the app (they get a ringing full-screen alert with this
+/// device's location). Contacts without the app are not reached.
 class SOSEmergencyScreen extends StatefulWidget {
   const SOSEmergencyScreen({Key? key}) : super(key: key);
 
@@ -38,19 +39,54 @@ class _SOSEmergencyScreenState extends State<SOSEmergencyScreen> {
     });
   }
 
+  /// Contacts that have the app (and therefore an FCM token) - only these can be alerted.
+  int get _appContactCount =>
+      _contacts.where((c) => (c['fcm_token'] ?? '').isNotEmpty).length;
+
+  /// Current device position, or null if permission/GPS is unavailable.
+  /// The alert still goes out without coordinates in that case.
+  Future<Position?> _currentPosition() async {
+    try {
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        return null;
+      }
+      if (!await Geolocator.isLocationServiceEnabled()) return null;
+
+      return await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 8),
+        ),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _triggerAlert() async {
     setState(() => _sending = true);
 
     try {
       // Get user info from SharedPreferences
       final prefs = await SharedPreferences.getInstance();
-      final userPhone = prefs.getString('user_phone') ?? '9876543210';
-      final userName = prefs.getString('user_name') ?? 'User';
-      final userLocation = prefs.getString('user_location') ?? 'Unknown location';
+      // Login saves these as 'userPhone' and 'userName'
+      final userPhone = prefs.getString('userPhone') ?? '';
+      final userName = prefs.getString('userName') ?? 'User';
 
       // Get user's FCM token
       final firebaseService = FirebaseService();
       final userFcmToken = await firebaseService.getToken();
+
+      // Where the user is right now; sent so contacts can open the location
+      final position = await _currentPosition();
+      final userLocation = position == null
+          ? 'Unknown location'
+          : '${position.latitude.toStringAsFixed(5)}, ${position.longitude.toStringAsFixed(5)}';
 
       // Get emergency contacts' FCM tokens from saved contacts
       List<String> emergencyFcmTokens = [];
@@ -69,6 +105,8 @@ class _SOSEmergencyScreenState extends State<SOSEmergencyScreen> {
           'user_phone': userPhone,
           'user_name': userName,
           'location': userLocation,
+          'latitude': position?.latitude,
+          'longitude': position?.longitude,
           'contacts': _contacts,
           'fcm_tokens': emergencyFcmTokens, // Emergency contacts' tokens
           'user_fcm_token': userFcmToken // Sender's token for admin
@@ -165,12 +203,12 @@ class _SOSEmergencyScreenState extends State<SOSEmergencyScreen> {
                 ),
                 const SizedBox(height: 16),
                 Text(
-                  'Your ${_contacts.length} emergency contact${_contacts.length == 1 ? '' : 's'} ${_contacts.length == 1 ? 'has' : 'have'} been notified.',
+                  'Alert sent to $_appContactCount emergency contact${_appContactCount == 1 ? '' : 's'} on MahaMaintain.\nContacts without the app were not notified.',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 14, color: Colors.grey.shade700),
                 ),
                 const SizedBox(height: 32),
-                ..._contacts.map((c) => Padding(
+                ..._contacts.where((c) => (c['fcm_token'] ?? '').isNotEmpty).map((c) => Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -232,7 +270,8 @@ class _SOSEmergencyScreenState extends State<SOSEmergencyScreen> {
                 Text(
                   _contacts.isEmpty
                       ? 'No emergency contacts saved yet.'
-                      : '${_contacts.length} emergency contact${_contacts.length == 1 ? '' : 's'} ready',
+                      : '$_appContactCount of ${_contacts.length} contact${_contacts.length == 1 ? '' : 's'} use the MahaMaintain app and will get the SOS alarm.\nContacts without the app will NOT be notified.',
+                  textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
                 ),
               ],

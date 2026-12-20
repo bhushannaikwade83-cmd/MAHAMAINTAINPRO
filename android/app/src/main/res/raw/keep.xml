@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The SOS alarm sound is looked up by name at runtime (flutter_local_notifications),
+     so keep it from resource shrinking in release builds. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@raw/sos_alarm" />

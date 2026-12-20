@@ -100,7 +100,7 @@ class _SocietyDashboardScreenState extends State<SocietyDashboardScreen> with Wi
   Future<void> _fetchSocietyName(int societyId) async {
     try {
       final response = await http.get(
-        Uri.parse('https://digitrixmedia.com/mahamaintainpro/api/admin-get-societies.php'),
+        Uri.parse('https://digitrixmedia.com/mahamaintainpro/api/get-societies-list.php'),
       ).timeout(const Duration(seconds: 10));
 
       if (response.statusCode == 200) {

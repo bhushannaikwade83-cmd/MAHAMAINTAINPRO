@@ -25,6 +25,13 @@ try {
     $fcmTokens = $data['fcm_tokens'] ?? []; // Array of emergency contact FCM tokens
     $userFcmToken = $data['user_fcm_token'] ?? null;
 
+    // Sender's coordinates (captured by the app at the moment SOS is pressed)
+    $latitude = isset($data['latitude']) && is_numeric($data['latitude']) ? (float)$data['latitude'] : null;
+    $longitude = isset($data['longitude']) && is_numeric($data['longitude']) ? (float)$data['longitude'] : null;
+    $hasCoords = $latitude !== null && $longitude !== null
+        && abs($latitude) <= 90 && abs($longitude) <= 180;
+    $mapsUrl = $hasCoords ? sprintf('https://maps.google.com/?q=%.6f,%.6f', $latitude, $longitude) : '';
+
     // Save SOS alert to database with all details
     $stmt = $pdo->prepare("INSERT INTO sos_alerts (user_phone, user_name, user_fcm_token, location, contacts, emergency_fcm_tokens, status)
                           VALUES (?, ?, ?, ?, ?, ?, 'active')");
@@ -62,18 +69,27 @@ try {
     foreach ($fcmTokens as $fcmToken) {
         if (empty($fcmToken)) continue;
 
+        // Data-only + high priority: the app builds the ringing full-screen alert
+        // itself. A "notification" payload would be shown by the system with no
+        // alarm sound and no full-screen UI.
         $message = [
             'message' => [
                 'token' => $fcmToken,
-                'notification' => [
-                    'title' => '🚨 EMERGENCY SOS ALERT!',
-                    'body' => "{$userName} needs help at {$location}"
+                'android' => [
+                    'priority' => 'HIGH',
+                    'ttl' => '120s'
                 ],
                 'data' => [
+                    'type' => 'sos_alert',
+                    'title' => '🚨 SOS ALERT',
+                    'body' => "{$userName} needs help. Tap to see location.",
                     'alert_id' => (string)$alertId,
-                    'user_phone' => $userPhone,
-                    'user_name' => $userName,
-                    'location' => $location
+                    'user_phone' => (string)$userPhone,
+                    'user_name' => (string)$userName,
+                    'location' => (string)$location,
+                    'latitude' => $hasCoords ? sprintf('%.6f', $latitude) : '',
+                    'longitude' => $hasCoords ? sprintf('%.6f', $longitude) : '',
+                    'maps_url' => $mapsUrl
                 ]
             ]
         ];

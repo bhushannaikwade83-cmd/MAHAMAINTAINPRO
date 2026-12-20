@@ -36,7 +36,7 @@ try {
         $categoryId = $row['id'];
 
         // Fetch services for this category
-        $serviceQuery = "SELECT id, name, price, duration FROM services WHERE category_id = ? AND is_active = 1 ORDER BY id ASC";
+        $serviceQuery = "SELECT id, name, price, mrp, duration FROM services WHERE category_id = ? AND is_active = 1 ORDER BY id ASC";
         $stmt = $conn->prepare($serviceQuery);
         $stmt->bind_param("i", $categoryId);
         $stmt->execute();
@@ -50,7 +50,7 @@ try {
 
         // Construct full image URL (images stored in /assets/services/)
         $imageUrl = !empty($row['image_path'])
-            ? 'https://digitrixmedia.com/mahamaintainpro/assets/services/' . $row['image_path']
+            ? 'https://api1.digitrixmedia.com/mahamaintainpro/assets/services/' . $row['image_path']
             : null;
 
         $categories[] = [
